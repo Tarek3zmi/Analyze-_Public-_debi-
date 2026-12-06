@@ -159,6 +159,6 @@ python -m streamlit run app.py
 
 - **Program:** Digital Egypt Pioneers Initiative (**DEPI**) — Data Analytics Track
 - **Team Members:**
-  - **Eng. Sama:** Operations, Branches & Service Types (`Section 3.1`)
-  - **Eng. Hager:** Time Trends, Intraday Patterns & Machine Learning (`Sections 3.2 & 4`)
-  - **Eng. Tarek Mohamed Azmy:** Data Cleaning, No-Show Drivers, Client Behavior, Machine Learning Integration & Interactive Streamlit App (`Sections 1, 2, 3.3, 3.4, 4 & app.py`)
+  - **Eng. Sama:** Data Cleaning — Dates, Lead Time & Consistency (`Section 2.1`) and Operations, Branches & Service Types EDA (`Section 3.1`)
+  - **Eng. Hager:** Data Cleaning — Deduplication, Standardization & Missing Values (`Section 2.2`), Time Trends & Intraday Patterns EDA (`Section 3.2`), and Machine Learning (`Section 4`)
+  - **Eng. Tarek Mohamed Azmy:** Data Understanding (`Section 1`), Feature Engineering & Export (`Section 2.3`), No-Show Drivers & Client Behavior EDA (`Section 3.3`), Executive Report (`Section 3.4`), Machine Learning Integration (`Section 4`), and Interactive Streamlit App (`app.py`)
