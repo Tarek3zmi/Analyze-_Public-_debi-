@@ -2,6 +2,12 @@ import os
 import numpy as np
 import pandas as pd
 import streamlit as st
+from sklearn.compose import ColumnTransformer
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import roc_auc_score
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 # =============================================================================
 # PAGE CONFIGURATION
@@ -52,6 +58,39 @@ def load_data() -> pd.DataFrame:
 
 df_raw = load_data()
 
+
+@st.cache_resource(show_spinner="Training live No-Show prediction model...")
+def train_risk_model(df_source: pd.DataFrame):
+    df_ml = df_source[df_source["attendance_outcome"].isin(["Attended", "No-Show"])].copy()
+    hour_med = float(df_ml["scheduled_hour"].median())
+    df_ml["scheduled_hour"] = df_ml["scheduled_hour"].fillna(hour_med).astype(float)
+    df_ml["is_edge_hour"] = df_ml["scheduled_hour"].isin([8.0, 16.0]).astype(int)
+
+    cat_cols = ["appointment_type", "branch", "day_of_week"]
+    num_cols = ["lead_time_days", "scheduled_hour", "is_edge_hour", "reminder_sent_flag", "is_repeat_client"]
+
+    X = df_ml[cat_cols + num_cols]
+    y = df_ml["is_no_show"].astype(int)
+
+    X_tr, X_te, y_tr, y_te = train_test_split(X, y, test_size=0.20, random_state=42, stratify=y)
+
+    pre = ColumnTransformer(
+        transformers=[
+            ("cat", OneHotEncoder(handle_unknown="ignore"), cat_cols),
+            ("num", StandardScaler(), num_cols),
+        ]
+    )
+    pipe = Pipeline(
+        steps=[
+            ("pre", pre),
+            ("clf", LogisticRegression(max_iter=500, random_state=42)),
+        ]
+    )
+    pipe.fit(X_tr, y_tr)
+    auc = float(roc_auc_score(y_te, pipe.predict_proba(X_te)[:, 1]))
+    base_rate = float(y.mean() * 100)
+    return pipe, auc, base_rate
+
 # =============================================================================
 # SESSION STATE & SLIDE DEFINITIONS
 # =============================================================================
@@ -62,6 +101,7 @@ SLIDES = [
     "Drivers & clients",
     "Impact scorecard",
     "Action simulator",
+    "Live risk checker",
 ]
 
 SLIDE_ICONS = {
@@ -71,6 +111,7 @@ SLIDE_ICONS = {
     "Drivers & clients": ":material/notifications_active:",
     "Impact scorecard": ":material/compare_arrows:",
     "Action simulator": ":material/rocket_launch:",
+    "Live risk checker": ":material/psychology:",
 }
 
 if "slide" not in st.session_state:
@@ -1138,6 +1179,172 @@ elif active_slide == SLIDES[5]:
                 )
 
         impact_simulator()
+
+# =============================================================================
+# SLIDE 7: LIVE ML APPOINTMENT RISK CHECKER (FRAGMENT)
+# =============================================================================
+elif active_slide == SLIDES[6]:
+    model_pipe, model_auc, model_base_rate = train_risk_model(df_raw)
+
+    top_l, top_r = st.columns([3, 1], vertical_alignment="center")
+    with top_l:
+        st.subheader(":material/psychology: Live appointment No-Show risk checker")
+        st.caption(
+            "Powered by our calibrated Logistic Regression model trained on 367,461 completed appointments "
+            "(Attended vs. No-Show). Configure any booking to score its risk in real time."
+        )
+    with top_r:
+        with st.container(horizontal=True, horizontal_alignment="right"):
+            st.badge(f"Test ROC-AUC: {model_auc:.3f}", icon=":material/model_training:", color="blue")
+
+    @st.fragment
+    def live_risk_checker():
+        in_col, out_col = st.columns([1.05, 1])
+
+        with in_col:
+            with st.container(border=True):
+                st.markdown("#### :material/edit_calendar: Configure appointment details")
+
+                svc_opts = sorted(df_raw["appointment_type"].dropna().unique().tolist())
+                sel_svc = st.selectbox("Service type", options=svc_opts, index=svc_opts.index("Tax Consultation") if "Tax Consultation" in svc_opts else 0)
+
+                br_opts = sorted(df_raw["branch"].dropna().unique().tolist())
+                sel_br = st.pills("Branch", options=br_opts, default="Central Office" if "Central Office" in br_opts else br_opts[0])
+                sel_br = sel_br or br_opts[0]
+
+                day_opts = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+                sel_day = st.pills("Day of week", options=day_opts, default="Monday")
+                sel_day = sel_day or "Monday"
+
+                h_col, l_col = st.columns(2)
+                with h_col:
+                    sel_hour = st.slider("Scheduled hour (24h)", min_value=8, max_value=16, value=8, format="%02d:00")
+                with l_col:
+                    sel_lead = st.slider("Lead time (days in advance)", min_value=0, max_value=90, value=35)
+
+                r_col, c_col = st.columns(2)
+                with r_col:
+                    sel_rem = st.segmented_control("Reminder sent?", options=["No", "Yes"], default="No", width="stretch")
+                    sel_rem = sel_rem or "No"
+                with c_col:
+                    sel_client = st.segmented_control("Client type", options=["First-time", "Repeat"], default="First-time", width="stretch")
+                    sel_client = sel_client or "First-time"
+
+        def score_booking(rem_flag: int) -> float:
+            row = pd.DataFrame(
+                [
+                    {
+                        "appointment_type": sel_svc,
+                        "branch": sel_br,
+                        "day_of_week": sel_day,
+                        "lead_time_days": int(sel_lead),
+                        "scheduled_hour": float(sel_hour),
+                        "is_edge_hour": int(sel_hour in (8, 16)),
+                        "reminder_sent_flag": int(rem_flag),
+                        "is_repeat_client": int(sel_client == "Repeat"),
+                    }
+                ]
+            )
+            return float(model_pipe.predict_proba(row)[0, 1] * 100)
+
+        prob_now = round(score_booking(1 if sel_rem == "Yes" else 0), 2)
+        prob_with_rem = round(score_booking(1), 2)
+        prob_no_rem = round(score_booking(0), 2)
+        rem_saving = round(prob_no_rem - prob_with_rem, 2)
+
+        if prob_now >= 22.0:
+            tier, tier_color = "High Risk", "red"
+            action_title = "Immediate action required (High Risk)"
+            action_msg = (
+                "Send **two-stage automated reminders** (7 days + 24 hours prior), trigger a **24-hour confirmation prompt**, "
+                "and include this slot in the branch's controlled overbooking buffer."
+            )
+            action_fn = st.error
+            action_icon = ":material/warning:"
+        elif prob_now >= 13.0:
+            tier, tier_color = "Medium Risk", "orange"
+            action_title = "Proactive follow-up recommended (Medium Risk)"
+            action_msg = (
+                "Ensure an **automated SMS/WhatsApp reminder** is sent 24 hours prior with a one-click reschedule link "
+                "so any conflict converts into an early cancellation."
+            )
+            action_fn = st.warning
+            action_icon = ":material/notifications_active:"
+        else:
+            tier, tier_color = "Low Risk", "green"
+            action_title = "Standard workflow (Low Risk)"
+            action_msg = (
+                "Standard automated confirmation is sufficient. No extra manual follow-up or overbooking buffer is needed."
+            )
+            action_fn = st.success
+            action_icon = ":material/check_circle:"
+
+        with out_col:
+            with st.container(border=True):
+                h1, h2 = st.columns([2, 1], vertical_alignment="center")
+                with h1:
+                    st.markdown("#### :material/speed: Predicted No-Show probability")
+                with h2:
+                    with st.container(horizontal=True, horizontal_alignment="right"):
+                        st.badge(tier, color=tier_color)
+
+                st.echarts_chart(
+                    {
+                        **ANIM,
+                        "series": [
+                            {
+                                "type": "gauge",
+                                "min": 0,
+                                "max": 45,
+                                "startAngle": 200,
+                                "endAngle": -20,
+                                "axisLine": {
+                                    "lineStyle": {
+                                        "width": 18,
+                                        "color": [[0.29, "#10B981"], [0.49, "#F59E0B"], [1.0, "#EF4444"]],
+                                    }
+                                },
+                                "pointer": {"show": True, "length": "60%", "width": 5},
+                                "axisTick": {"show": False},
+                                "splitLine": {"length": 8, "lineStyle": {"width": 2}},
+                                "axisLabel": {"distance": 22, "fontSize": 11},
+                                "detail": {
+                                    "valueAnimation": True,
+                                    "formatter": "{value}%",
+                                    "fontSize": 30,
+                                    "fontWeight": "bold",
+                                    "offsetCenter": [0, "62%"],
+                                },
+                                "title": {"offsetCenter": [0, "86%"], "fontSize": 13},
+                                "data": [{"value": prob_now, "name": "Predicted No-Show Risk"}],
+                            }
+                        ],
+                    },
+                    height=275,
+                    key="live_risk_gauge",
+                    alt=f"Predicted No-Show probability is {prob_now} percent, classified as {tier}",
+                )
+
+                m1, m2 = st.columns(2)
+                diff_base = round(prob_now - model_base_rate, 2)
+                m1.metric(
+                    "vs. baseline avg",
+                    f"{diff_base:+.2f} pp",
+                    delta=f"Avg: {model_base_rate:.2f}%",
+                    delta_color="off",
+                    border=True,
+                )
+                m2.metric(
+                    "Reminder impact",
+                    f"−{rem_saving:.2f} pp",
+                    delta=f"With reminder: {prob_with_rem:.1f}%",
+                    delta_color="normal",
+                    border=True,
+                )
+
+            action_fn(action_msg, icon=action_icon, title=action_title)
+
+    live_risk_checker()
 
 # =============================================================================
 # BOTTOM SLIDE NAVIGATION
